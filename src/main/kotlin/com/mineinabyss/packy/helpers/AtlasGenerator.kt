@@ -16,7 +16,6 @@ import team.unnamed.creative.atlas.Atlas
 import team.unnamed.creative.atlas.AtlasSource
 import team.unnamed.creative.atlas.PalettedPermutationsAtlasSource
 import team.unnamed.creative.base.Writable
-import team.unnamed.creative.metadata.pack.FormatVersion
 import team.unnamed.creative.model.ModelTexture
 import team.unnamed.creative.model.ModelTextures
 import team.unnamed.creative.overlay.ResourceContainer
@@ -31,26 +30,18 @@ object AtlasGenerator {
     private val MISSING_TEXTURE = Key.key("packy", "atlas/missing")
 
     /** Returns the textures item-models reach that exist nowhere, they are shown as the missing texture */
-    fun generateAtlasFile(resourcePack: ResourcePack, format: FormatVersion): Set<Key> {
-        val imported = takeImportedAtlases(resourcePack)
-        val originalGraph = ModelGraph(resourcePack, format, imported)
+    internal fun generateAtlasFile(resourcePack: ResourcePack, imported: Map<AtlasSide, List<AtlasSource>>): Set<Key> {
+        val originalGraph = ModelGraph(resourcePack, imported)
 
-        // A vanilla definition or blockstate has no owner, a remapped copy of it is written to the root pack
-        val packStates = originalGraph.containers.flatMap { container -> container.blockStates().map { it to container } }.distinctBy { it.first.key() }
-        val packDefinitions = originalGraph.containers.flatMap { container -> container.items().map { it to container } }.distinctBy { it.first.key() }
-        val packStateKeys = packStates.mapTo(mutableSetOf()) { it.first.key() }
-        val packDefinitionKeys = packDefinitions.mapTo(mutableSetOf()) { it.first.key() }
-        val states = packStates + originalGraph.vanilla.blockStates()
-            .filter { it.key() !in packStateKeys && it.referencedModels().any(originalGraph::touchesPack) }
-            .map { it to null }
-        val definitions = packDefinitions + originalGraph.vanilla.items()
-            .filter { it.key() !in packDefinitionKeys && it.model().referencedModels().any(originalGraph::touchesPack) }
-            .map { it to null }
+        val states = resourcePack.blockStates() + originalGraph.vanilla.blockStates()
+            .filter { resourcePack.blockState(it.key()) == null && it.referencedModels().any(originalGraph::touchesPack) }
+        val definitions = resourcePack.items() + originalGraph.vanilla.items()
+            .filter { resourcePack.item(it.key()) == null && it.model().referencedModels().any(originalGraph::touchesPack) }
 
-        val stateRoots = states.flatMapTo(mutableSetOf()) { it.first.referencedModels() }
-        val itemRootKeys = definitions.flatMapTo(mutableSetOf()) { it.first.model().referencedModels() }
+        val stateRoots = states.flatMapTo(mutableSetOf()) { it.referencedModels() }
+        val itemRootKeys = definitions.flatMapTo(mutableSetOf()) { it.model().referencedModels() }
         repairFaceReferences(originalGraph, stateRoots + itemRootKeys)
-        val graph = ModelGraph(resourcePack, format, imported)
+        val graph = ModelGraph(resourcePack, imported)
 
         val stateTextures = stateRoots.flatMapTo(mutableSetOf(), graph::textureKeys)
         // The client validates each model an item-definition reaches on its own, so each picks the atlas its textures already sit in
@@ -113,13 +104,13 @@ object AtlasGenerator {
         val definitionRemap = itemRootSides.mapNotNull { (root, side) ->
             (if (side == AtlasSide.ITEMS) itemModelRemap[root] else blockModelRemap[root])?.let { root to it }
         }.toMap()
-        definitions.forEach { (definition, owner) ->
+        definitions.forEach { definition ->
             if (definition.model().referencedModels().none { it in definitionRemap }) return@forEach
-            (owner ?: resourcePack).item(definition.remapModels(definitionRemap))
+            resourcePack.item(definition.remapModels(definitionRemap))
         }
-        states.forEach { (state, owner) ->
+        states.forEach { state ->
             if (state.referencedModels().none { it in blockModelRemap }) return@forEach
-            (owner ?: resourcePack).blockState(state.remapModels(blockModelRemap))
+            resourcePack.blockState(state.remapModels(blockModelRemap))
         }
 
         writeAtlas(graph, AtlasSide.ITEMS, itemsNeeded.mapTo(mutableSetOf()) { itemRemap[it] ?: it }, imported, clonedSources)
@@ -128,10 +119,10 @@ object AtlasGenerator {
     }
 
     /**
-     * Atlas-sources concatenate across the root and overlays, so any imported atlas left behind would add its sprites back.
-     * Their generated-sprite sources are kept, those sprites have no file a single-source could name
+     * Has to run before the overlays are flattened, replacing whole atlases would lose the generated-sprite sources of all but the last.
+     * Only those sources are kept, their sprites have no file a single-source could name
      */
-    private fun takeImportedAtlases(resourcePack: ResourcePack): Map<AtlasSide, List<AtlasSource>> {
+    internal fun takeImportedAtlases(resourcePack: ResourcePack): Map<AtlasSide, List<AtlasSource>> {
         val containers = listOf<ResourceContainer>(resourcePack) + resourcePack.overlays()
         return AtlasSide.entries.associateWith { side ->
             containers.flatMap { container ->
@@ -142,18 +133,17 @@ object AtlasGenerator {
 
     // A face-reference resolving to nothing renders the missing sprite from blocks, so it is pointed at the model's first texture
     private fun repairFaceReferences(graph: ModelGraph, roots: Set<Key>) = roots.forEach { root ->
-        val owner = graph.owner(root) ?: return@forEach
+        val model = graph.resourcePack.model(root) ?: return@forEach
         val unresolved = graph.unresolvedFaceReferences(root).ifEmpty { return@forEach }
         val textures = graph.effectiveTextures(root)
         val fallback = textures.entries.firstOrNull { it.key != "particle" }?.value ?: textures["particle"] ?: return@forEach
-        val model = owner.model(root) ?: return@forEach
 
         val repaired = ModelTextures.builder()
             .layers(model.textures().layers())
             .particle(model.textures().particle())
             .variables(model.textures().variables() + unresolved.associateWith { ModelTexture.ofKey(fallback.key()) })
             .build()
-        owner.model(model.toBuilder().textures(repaired).build())
+        graph.resourcePack.model(model.toBuilder().textures(repaired).build())
     }
 
     // Sprites a vanilla or imported source already stitches into this atlas need no single

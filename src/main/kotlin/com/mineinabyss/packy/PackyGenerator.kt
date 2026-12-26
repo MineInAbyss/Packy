@@ -11,6 +11,7 @@ import com.mineinabyss.packy.config.packy
 import com.mineinabyss.packy.helpers.AtlasGenerator
 import com.mineinabyss.packy.helpers.CacheMap
 import com.mineinabyss.packy.helpers.TemplateIds
+import com.mineinabyss.packy.helpers.flattenOverlays
 import com.nexomc.nexo.api.NexoBlocks
 import com.nexomc.nexo.api.NexoFurniture
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap
@@ -73,6 +74,7 @@ object PackyGenerator {
             activeGeneratorJob.getOrPut(templateIds) {
                 async(Dispatchers.IO) {
                     val cachedPack = ResourcePack.resourcePack()
+                    val format = FormatVersion.of(packy.config.mcmeta.format)
 
                     ResourcePacks.mergePack(cachedPack, packy.defaultPack)
 
@@ -81,6 +83,9 @@ object PackyGenerator {
                     packy.templates.filter { !it.required && it.id in templateIds }
                         .mapNotNull(PackyTemplate::readPack)
                         .forEach { ResourcePacks.mergePack(cachedPack, it) }
+
+                    val importedAtlases = AtlasGenerator.takeImportedAtlases(cachedPack)
+                    cachedPack.flattenOverlays(format)
 
                     // The models Nexo block variants offset and furniture previews fade only exist once all templates are merged
                     if (Plugins.isEnabled("Nexo")) {
@@ -91,14 +96,14 @@ object PackyGenerator {
                     // Removed before the atlases so unchanged definitions are treated as vanilla ones
                     cachedPack.items().removeIf(standardItemModels::containsValue)
 
-                    AtlasGenerator.generateAtlasFile(cachedPack, FormatVersion.of(packy.config.mcmeta.format)).takeIf { it.isNotEmpty() }?.let { missing ->
+                    AtlasGenerator.generateAtlasFile(cachedPack, importedAtlases).takeIf { it.isNotEmpty() }?.let { missing ->
                         packy.logger.w("${missing.size} texture(s) used by item-models do not exist: ${missing.sortedBy(Key::asString).joinToString(transform = Key::asString)}")
                     }
 
                     (packy.dataFolder.toPath() / packy.config.icon).takeIf { it.exists() }
                         ?.let { cachedPack.icon(Writable.path(it)) }
                     packy.config.mcmeta.description.takeIf { it.isNotEmpty() }
-                        ?.let { cachedPack.packMeta(FormatVersion.of(packy.config.mcmeta.format), it.miniMsg()) }
+                        ?.let { cachedPack.packMeta(format, it.miniMsg()) }
 
                     val builtPack = ResourcePacks.resourcePackWriter.build(cachedPack)
                     PackyPack(builtPack, templateIds).apply {
